@@ -93,7 +93,7 @@ impl OverlayWindow {
     }
 
     /// Renders and shows (or updates) the overlay on `frame.monitor`.
-    pub fn show_and_render(&mut self, renderer: &D2DRenderer, frame: OverlayFrame<'_>) {
+    pub fn show_and_render(&mut self, renderer: &mut D2DRenderer, frame: OverlayFrame<'_>) {
         let monitor = frame.monitor;
         let work = monitor.work_rect;
         let w = work.width().max(1);
@@ -116,14 +116,28 @@ impl OverlayWindow {
         }
 
         if let Some(ref surface) = self.surface {
-            if let Err(err) = renderer.render_zones(
+            let mut res = renderer.render_zones(
                 surface,
                 self.current_origin,
                 frame.zones,
                 frame.highlighted,
                 monitor.dpi_scale,
                 frame.style,
-            ) {
+            );
+            if let Err(ref err) = res
+                && err.code() == windows::Win32::Foundation::D2DERR_RECREATE_TARGET
+                && renderer.recreate_dc_rt().is_ok()
+            {
+                res = renderer.render_zones(
+                    surface,
+                    self.current_origin,
+                    frame.zones,
+                    frame.highlighted,
+                    monitor.dpi_scale,
+                    frame.style,
+                );
+            }
+            if let Err(err) = res {
                 tracing::error!(?err, "Direct2D overlay render failed");
                 return;
             }

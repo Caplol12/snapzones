@@ -148,3 +148,27 @@ impl Drop for BitmapGuard {
         }
     }
 }
+
+/// RAII guard for apartment-threaded COM initialization (required by ShellExecuteW / shell APIs).
+pub struct ComGuard(bool);
+
+impl ComGuard {
+    pub fn init_sta() -> Self {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        // SAFETY: Called once on the main UI thread before creating windows or calling shell APIs.
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self(hr.is_ok())
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            use windows::Win32::System::Com::CoUninitialize;
+            // SAFETY: Matches the paired `CoInitializeEx` success on this same thread.
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}

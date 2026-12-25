@@ -38,8 +38,11 @@ pub struct QuickSwitcher {
     accent_rgb: (u8, u8, u8),
 }
 
+static SWITCHER_OWNER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
 impl QuickSwitcher {
-    pub fn create(_owner_hwnd: HWND) -> Result<Self, windows::core::Error> {
+    pub fn create(owner_hwnd: HWND) -> Result<Self, windows::core::Error> {
+        SWITCHER_OWNER.store(owner_hwnd.0 as isize, std::sync::atomic::Ordering::Release);
         let hinstance = unsafe { GetModuleHandleW(None)? };
         let wc = WNDCLASSW {
             lpfnWndProc: Some(switcher_wnd_proc),
@@ -409,5 +412,19 @@ unsafe extern "system" fn switcher_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_ACTIVATE && (wparam.0 & 0xFFFF) == WA_INACTIVE {
+        let owner = SWITCHER_OWNER.load(std::sync::atomic::Ordering::Acquire);
+        if owner != 0 {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(HWND(owner as *mut _)),
+                    crate::win32::WM_APP_SWITCHER_DEACTIVATE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+        return LRESULT(0);
+    }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }

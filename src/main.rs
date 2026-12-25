@@ -1,10 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-#[cfg(any(windows, feature = "editor"))]
+#[cfg(windows)]
 use snapzones::{config, layout};
-
-#[cfg(feature = "editor")]
-pub mod editor;
 
 #[cfg(windows)]
 pub mod app;
@@ -13,40 +10,51 @@ pub mod overlay;
 #[cfg(windows)]
 pub mod tray;
 #[cfg(windows)]
+pub mod ui;
+#[cfg(windows)]
 pub mod win32;
 
-fn main() -> anyhow::Result<()> {
+fn main() {
     #[cfg(windows)]
     {
         win32::init_dpi_awareness();
         init_logging();
+        install_panic_hook();
 
         let args: Vec<String> = std::env::args().collect();
-        if args.iter().any(|a| a == "--editor") {
-            #[cfg(feature = "editor")]
-            {
-                return editor::run_editor();
-            }
-            #[cfg(not(feature = "editor"))]
-            {
-                tracing::warn!("Binary was built without the `editor` feature");
-                return Ok(());
-            }
-        }
+        let start_hidden = args.iter().any(|a| a == "--background" || a == "--tray");
 
-        // Single-instance guard so multiple launches don't fight over global hooks/hotkeys.
+        // Single-instance guard: if already running, bring the existing GUI window to front.
         let Some(_instance_mutex) = acquire_single_instance_mutex() else {
-            tracing::info!("SnapZones is already running; exiting duplicate instance");
-            return Ok(());
+            tracing::info!("SnapZones is already running; focusing existing window");
+            if !start_hidden {
+                win32::notify_existing_instance_show();
+            }
+            return;
         };
 
-        app::SnapZonesApp::run()
+        if let Err(err) = app::SnapZonesApp::run(start_hidden) {
+            let msg = format!("{err:#}");
+            tracing::error!(error = %msg, "SnapZones failed to start");
+            win32::show_error_dialog("SnapZones Failed to Start", &msg);
+            std::process::exit(1);
+        }
     }
 
     #[cfg(not(windows))]
     {
-        anyhow::bail!("SnapZones is a Windows-only utility. Compile for x86_64-pc-windows-msvc or x86_64-pc-windows-gnu.");
+        eprintln!("SnapZones is a Windows-only utility. Compile for x86_64-pc-windows-msvc or x86_64-pc-windows-gnu.");
+        std::process::exit(1);
     }
+}
+
+#[cfg(windows)]
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = info.to_string();
+        tracing::error!(panic = %msg, "Unhandled panic");
+        win32::show_error_dialog("SnapZones Unexpected Error", &msg);
+    }));
 }
 
 #[cfg(windows)]

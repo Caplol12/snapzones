@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::process::Command;
 use std::time::Instant;
 
 use anyhow::Result;
@@ -7,11 +6,12 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
-    PostQuitMessage, RegisterClassW, SW_SHOWNORMAL, TranslateMessage, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_HOTKEY, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, PostQuitMessage,
+    RegisterClassW, SW_SHOWNORMAL, TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 use crate::config::storage::{all_layouts, config_dir, load_or_create_config, save_config};
 use crate::config::{Config, resolve_layout_for_monitor, set_layout_for_monitor};
@@ -25,13 +25,16 @@ use crate::tray::{
     CMD_EXIT, CMD_LAYOUT_BASE, CMD_OPEN_CONFIG_DIR, CMD_OPEN_EDITOR, CMD_QUICK_SWITCHER,
     CMD_RELOAD_CONFIG, CMD_TOGGLE_PAUSE, CMD_TOGGLE_STARTUP, SystemTray,
 };
-use crate::win32::guards::HwndGuard;
+use crate::ui::{MainWindow, UiAction};
+use crate::win32::guards::{ComGuard, HwndGuard};
 use crate::win32::hooks::{DragHooks, IdleHooks};
 use crate::win32::hotkeys::{
     HK_NEXT_ZONE, HK_OPEN_EDITOR, HK_PREV_ZONE, HK_QUICK_SWITCHER, HK_RESTORE_SIZE, HK_ZONE_BASE,
     HotkeyManager,
 };
-use crate::win32::monitor::{MonitorSnapshot, enumerate_monitors, monitor_from_point, monitor_from_window};
+use crate::win32::monitor::{
+    MonitorSnapshot, enumerate_monitors, monitor_from_point, monitor_from_window,
+};
 use crate::win32::startup::{is_startup_enabled, set_startup_enabled};
 use crate::win32::theme::resolve_accent_rgb;
 use crate::win32::watcher::ConfigWatcher;
@@ -40,9 +43,10 @@ use crate::win32::window::{
     get_window_rect, is_ctrl_down, is_snap_modifier_down, snap_window_to_rect, window_pid,
 };
 use crate::win32::{
-    WM_APP_LOCATIONCHANGE, WM_APP_MIDDLE_CLICK, WM_APP_MODIFIER_CHANGED, WM_APP_MOVESIZEEND,
-    WM_APP_MOVESIZESTART, WM_APP_RELOAD_CONFIG, WM_APP_RIGHT_CLICK_TOGGLE, WM_APP_TRAY_ICON,
-    WM_APP_WINDOW_DESTROYED, to_wide_null,
+    MSG_WINDOW_CLASS, WM_APP_LOCATIONCHANGE, WM_APP_MAIN_CLOSE, WM_APP_MAIN_SIZE,
+    WM_APP_MIDDLE_CLICK, WM_APP_MODIFIER_CHANGED, WM_APP_MOVESIZEEND, WM_APP_MOVESIZESTART,
+    WM_APP_RELOAD_CONFIG, WM_APP_RIGHT_CLICK_TOGGLE, WM_APP_SHOW_MAIN,
+    WM_APP_SWITCHER_DEACTIVATE, WM_APP_TRAY_ICON, WM_APP_WINDOW_DESTROYED, to_wide_null,
 };
 
 struct DragSession {
@@ -61,27 +65,33 @@ struct DragSession {
 }
 
 /// Central event-driven coordinator running on the main message-loop thread.
+/// Field declaration order controls Rust's drop order (top-to-bottom):
+/// hooks/watcher -> hotkeys/tray -> UI windows/D2D -> coordinator HWND -> COM.
 pub struct SnapZonesApp {
+    drag: Option<DragSession>,
+    _watcher: Option<ConfigWatcher>,
+    _idle_hooks: IdleHooks,
+    hotkeys: HotkeyManager,
+    tray: SystemTray,
+    overlay: OverlayWindow,
+    switcher: QuickSwitcher,
+    main_window: MainWindow,
+    renderer: D2DRenderer,
     msg_hwnd: HwndGuard,
+    _com: ComGuard,
     own_pid: u32,
     cfg: Config,
     accent_rgb: (u8, u8, u8),
     paused: bool,
     monitors: Vec<MonitorSnapshot>,
-    renderer: D2DRenderer,
-    overlay: OverlayWindow,
-    switcher: QuickSwitcher,
-    tray: SystemTray,
-    hotkeys: HotkeyManager,
-    _idle_hooks: IdleHooks,
-    _watcher: Option<ConfigWatcher>,
     restore: RestoreTracker,
-    drag: Option<DragSession>,
     last_switch_monitor: isize,
 }
 
 impl SnapZonesApp {
-    pub fn run() -> Result<()> {
+    pub fn run(start_hidden: bool) -> Result<()> {
+        let com = ComGuard::init_sta();
+
         let cfg = match load_or_create_config() {
             Ok(c) => c,
             Err(err) => {
@@ -91,28 +101,30 @@ impl SnapZonesApp {
         };
 
         let hinstance = unsafe { GetModuleHandleW(None)? };
+        let msg_class_w = to_wide_null(MSG_WINDOW_CLASS);
         let wc = WNDCLASSW {
             lpfnWndProc: Some(message_wnd_proc),
             hInstance: hinstance.into(),
-            lpszClassName: w!("SnapZonesMsgWindow"),
+            lpszClassName: PCWSTR(msg_class_w.as_ptr()),
             ..Default::default()
         };
         unsafe {
             let _ = RegisterClassW(&wc);
         }
 
-        // Hidden message-only window anchors WinEvent hooks, tray icon, hotkeys, and reload IPC.
+        // Hidden TOP-LEVEL WS_POPUP window (NOT HWND_MESSAGE!) so broadcast messages like
+        // `TaskbarCreated`, `WM_DISPLAYCHANGE`, and `WM_SETTINGCHANGE` are delivered reliably.
         let msg_hwnd = unsafe {
             CreateWindowExW(
-                Default::default(),
-                w!("SnapZonesMsgWindow"),
-                w!("SnapZones"),
-                Default::default(),
+                WS_EX_TOOLWINDOW,
+                PCWSTR(msg_class_w.as_ptr()),
+                w!("SnapZones Coordinator"),
+                WS_POPUP,
                 0,
                 0,
                 0,
                 0,
-                Some(HWND_MESSAGE),
+                None,
                 None,
                 Some(hinstance.into()),
                 None,
@@ -120,9 +132,19 @@ impl SnapZonesApp {
         };
         let msg_guard = HwndGuard(msg_hwnd);
 
-        let renderer = D2DRenderer::new()?;
-        let overlay = OverlayWindow::create()?;
-        let switcher = QuickSwitcher::create(msg_guard.0)?;
+        let monitors = enumerate_monitors();
+        let last_switch_monitor = monitors.first().map_or(0, |m| m.hmonitor);
+        let accent_rgb = resolve_accent_rgb(&cfg.theme);
+
+        let renderer = D2DRenderer::new()
+            .map_err(|e| anyhow::anyhow!("Failed to initialize Direct2D renderer: {e}"))?;
+        let mut main_window = MainWindow::create(msg_guard.0, monitors.first())
+            .map_err(|e| anyhow::anyhow!("Failed to create SnapZones main window: {e}"))?;
+        let overlay = OverlayWindow::create()
+            .map_err(|e| anyhow::anyhow!("Failed to create SnapZones overlay window: {e}"))?;
+        let switcher = QuickSwitcher::create(msg_guard.0)
+            .map_err(|e| anyhow::anyhow!("Failed to create Quick Switcher window: {e}"))?;
+
         let mut tray = SystemTray::create(msg_guard.0);
         let paused = cfg.behavior.start_paused;
         tray.update_tooltip(paused);
@@ -130,22 +152,25 @@ impl SnapZonesApp {
         let mut hotkeys = HotkeyManager::new(msg_guard.0);
         hotkeys.register_all(&cfg.hotkeys);
 
-        let idle_hooks = IdleHooks::install(msg_guard.0)?;
+        let idle_hooks = IdleHooks::install(msg_guard.0)
+            .map_err(|e| anyhow::anyhow!("Failed to install WinEvent hooks: {e}"))?;
         let watcher = config_dir()
             .ok()
             .and_then(|dir| ConfigWatcher::start(msg_guard.0, &dir));
 
-        let accent_rgb = resolve_accent_rgb(&cfg.theme);
-        let monitors = enumerate_monitors();
-        let last_switch_monitor = monitors.first().map_or(0, |m| m.hmonitor);
+        if !start_hidden {
+            main_window.show();
+        }
 
         tracing::info!(
             monitor_count = monitors.len(),
             paused,
-            "SnapZones daemon started"
+            start_hidden,
+            "SnapZones started"
         );
 
         let mut app = Self {
+            _com: com,
             msg_hwnd: msg_guard,
             own_pid: std::process::id(),
             cfg,
@@ -153,6 +178,7 @@ impl SnapZonesApp {
             paused,
             monitors,
             renderer,
+            main_window,
             overlay,
             switcher,
             tray,
@@ -179,21 +205,51 @@ impl SnapZonesApp {
                 break;
             }
 
-            // Route overlay fade timer ticks directly without global pointers.
+            // Route overlay fade timer ticks directly.
             if msg.hwnd == self.overlay.hwnd() && msg.message == WM_TIMER {
                 self.overlay.on_timer();
                 continue;
             }
 
-            // Route Quick Switcher messages directly to the switcher popup.
+            // Route queued paint & mouse events for the native Direct2D main window.
+            if msg.hwnd == self.main_window.hwnd()
+                && matches!(
+                    msg.message,
+                    WM_PAINT | WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP
+                )
+            {
+                let action = self.main_window.handle_message(
+                    &self.renderer,
+                    &mut self.cfg,
+                    &self.monitors,
+                    self.accent_rgb,
+                    self.paused,
+                    msg.message,
+                    msg.wParam,
+                    msg.lParam,
+                );
+                self.handle_ui_action(action);
+                continue;
+            }
+
+            // Route Quick Switcher messages cleanly while still forwarding non-consumed ones.
             if msg.hwnd == self.switcher.hwnd() {
                 if let Some(layout_id) =
                     self.switcher
                         .handle_message(&self.renderer, msg.message, msg.wParam, msg.lParam)
                 {
                     self.apply_layout_to_monitor(self.last_switch_monitor, &layout_id);
+                    self.main_window.invalidate();
+                    continue;
                 }
-                continue;
+                if matches!(
+                    msg.message,
+                    windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN
+                        | WM_MOUSEMOVE
+                        | WM_LBUTTONDOWN
+                ) {
+                    continue;
+                }
             }
 
             if msg.message == taskbar_created && taskbar_created != 0 {
@@ -211,6 +267,61 @@ impl SnapZonesApp {
                 DispatchMessageW(&msg);
             }
         }
+    }
+
+    fn handle_ui_action(&mut self, action: UiAction) {
+        match action {
+            UiAction::None => {}
+            UiAction::ConfigChanged => {
+                if let Err(err) = save_config(&self.cfg) {
+                    tracing::error!(?err, "Failed saving config.toml");
+                    self.main_window.set_toast(format!("Save error: {err}"));
+                } else {
+                    self.hotkeys.register_all(&self.cfg.hotkeys);
+                    self.accent_rgb = resolve_accent_rgb(&self.cfg.theme);
+                    self.main_window.invalidate();
+                }
+            }
+            UiAction::TogglePause => self.toggle_pause(),
+            UiAction::ToggleStartup => {
+                let enable = !is_startup_enabled();
+                if let Err(err) = set_startup_enabled(enable) {
+                    tracing::error!(?err, "Failed toggling Start with Windows");
+                    self.main_window.set_toast("Startup toggle failed");
+                } else {
+                    self.main_window.set_toast(if enable {
+                        "Enabled Start with Windows"
+                    } else {
+                        "Disabled Start with Windows"
+                    });
+                }
+            }
+            UiAction::ReloadConfig => {
+                self.reload_config();
+                self.main_window.set_toast("Config reloaded");
+            }
+            UiAction::OpenConfigFolder => {
+                if let Ok(dir) = config_dir() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    self.open_folder(&dir);
+                }
+            }
+            UiAction::ExitApp => unsafe { PostQuitMessage(0) },
+        }
+    }
+
+    fn toggle_pause(&mut self) {
+        self.paused = !self.paused;
+        self.tray.update_tooltip(self.paused);
+        if self.paused {
+            self.drag = None;
+            self.overlay.hide(false, 0);
+        }
+        self.main_window.set_toast(if self.paused {
+            "Snapping paused"
+        } else {
+            "Snapping active"
+        });
     }
 
     fn handle_app_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) {
@@ -238,13 +349,37 @@ impl SnapZonesApp {
                 }
             }
             WM_APP_RELOAD_CONFIG => self.reload_config(),
+            WM_APP_SHOW_MAIN => self.main_window.show(),
+            WM_APP_MAIN_CLOSE => self.main_window.hide_to_tray(),
+            WM_APP_MAIN_SIZE => {
+                let _ = self.main_window.handle_message(
+                    &self.renderer,
+                    &mut self.cfg,
+                    &self.monitors,
+                    self.accent_rgb,
+                    self.paused,
+                    WM_SIZE,
+                    wparam,
+                    lparam,
+                );
+            }
+            WM_APP_SWITCHER_DEACTIVATE => self.switcher.hide(),
             WM_DISPLAYCHANGE => {
                 self.monitors = enumerate_monitors();
                 self.restore.prune_dead();
+                self.main_window.invalidate();
                 tracing::info!(count = self.monitors.len(), "Monitor layout changed");
             }
+            WM_SETTINGCHANGE => {
+                self.accent_rgb = resolve_accent_rgb(&self.cfg.theme);
+                self.main_window.invalidate();
+            }
             WM_HOTKEY => self.on_hotkey(wparam.0 as i32),
-            WM_APP_TRAY_ICON if lparam.0 as u32 == WM_RBUTTONUP => self.open_tray_menu(),
+            WM_APP_TRAY_ICON => match lparam.0 as u32 {
+                WM_RBUTTONUP => self.open_tray_menu(),
+                WM_LBUTTONUP | WM_LBUTTONDBLCLK => self.main_window.show(),
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -267,7 +402,6 @@ impl SnapZonesApp {
         let mon_id = monitor_from_point(cursor.0, cursor.1);
         let zones = self.zones_for_monitor(mon_id);
 
-        // Install PID-scoped LOCATIONCHANGE + LL keyboard/mouse hooks only while dragging.
         let hooks = DragHooks::install_for_process(pid);
         self.drag = Some(DragSession {
             hwnd,
@@ -298,7 +432,6 @@ impl SnapZonesApp {
     }
 
     fn on_drag_state_changed(&mut self) {
-        // Restore original size once the user drags a previously snapped window away (>14 px).
         let should_restore = if let Some(ref mut drag) = self.drag
             && self.cfg.behavior.restore_size_on_unsnap
             && !drag.unsnap_restored
@@ -360,7 +493,6 @@ impl SnapZonesApp {
             return;
         }
 
-        // Refresh zones when crossing onto a different monitor.
         if let Some(new_zones) = refreshed_zones {
             drag.current_monitor = mon_id;
             drag.anchor_zones.clear();
@@ -380,7 +512,8 @@ impl SnapZonesApp {
         let Some(monitor) = self.monitors.iter().find(|m| m.hmonitor == mon_id).cloned() else {
             return;
         };
-        let radius = (self.cfg.behavior.sensitivity_radius_px as f32 * monitor.dpi_scale).round() as i32;
+        let radius =
+            (self.cfg.behavior.sensitivity_radius_px as f32 * monitor.dpi_scale).round() as i32;
         let current = zones_from_point(
             &drag.zones,
             cursor.0,
@@ -407,11 +540,9 @@ impl SnapZonesApp {
             current
         };
 
-        // Avoid redundant D2D redraws when neither monitor nor highlighted zones changed.
         if drag.overlay_shown && new_highlight == drag.highlighted {
             return;
         }
-        // Throttle super-high-polling mouse redraws softly while keeping hover instantaneous.
         if drag.overlay_shown && drag.last_render.elapsed().as_millis() < 6 {
             return;
         }
@@ -426,7 +557,7 @@ impl SnapZonesApp {
             self.cfg.behavior.show_zone_numbers,
         );
         self.overlay.show_and_render(
-            &self.renderer,
+            &mut self.renderer,
             OverlayFrame {
                 monitor: &monitor,
                 zones: &drag.zones,
@@ -445,7 +576,6 @@ impl SnapZonesApp {
         if drag.hwnd != hwnd {
             return;
         }
-        // `_hooks` inside `drag` drops immediately when this function returns!
 
         if drag.overlay_shown
             && let Some(target_rect) = combined_rect(&drag.zones, &drag.highlighted)
@@ -455,11 +585,7 @@ impl SnapZonesApp {
             self.restore
                 .record_before_snap(hwnd, drag.current_monitor, dpi_scale, primary_zone);
             let snapped = snap_window_to_rect(hwnd, target_rect);
-            tracing::debug!(
-                snapped,
-                zones = ?drag.highlighted,
-                "Finished drag-to-snap"
-            );
+            tracing::debug!(snapped, zones = ?drag.highlighted, "Finished drag-to-snap");
         }
 
         self.overlay
@@ -468,7 +594,7 @@ impl SnapZonesApp {
 
     fn on_hotkey(&mut self, id: i32) {
         match id {
-            HK_OPEN_EDITOR => self.launch_editor(),
+            HK_OPEN_EDITOR => self.main_window.show(),
             HK_QUICK_SWITCHER => self.open_quick_switcher(),
             HK_NEXT_ZONE if !self.paused => self.step_active_window_zone(true),
             HK_PREV_ZONE if !self.paused => self.step_active_window_zone(false),
@@ -597,7 +723,8 @@ impl SnapZonesApp {
         };
         self.last_switch_monitor = mon_id;
         let layouts = all_layouts(&self.cfg);
-        let active = resolve_layout_for_monitor(&self.cfg, &monitor.device_id, monitor.is_vertical());
+        let active =
+            resolve_layout_for_monitor(&self.cfg, &monitor.device_id, monitor.is_vertical());
         self.switcher
             .show(&self.renderer, &monitor, layouts, &active.id, self.accent_rgb);
     }
@@ -607,7 +734,8 @@ impl SnapZonesApp {
         let Some(primary) = self.monitors.first().cloned() else {
             return;
         };
-        let active = resolve_layout_for_monitor(&self.cfg, &primary.device_id, primary.is_vertical());
+        let active =
+            resolve_layout_for_monitor(&self.cfg, &primary.device_id, primary.is_vertical());
         let startup = is_startup_enabled();
         let cmd = self
             .tray
@@ -615,33 +743,18 @@ impl SnapZonesApp {
 
         match cmd {
             0 => {}
-            CMD_OPEN_EDITOR => self.launch_editor(),
+            CMD_OPEN_EDITOR => self.main_window.show(),
             CMD_QUICK_SWITCHER => self.open_quick_switcher(),
-            CMD_TOGGLE_PAUSE => {
-                self.paused = !self.paused;
-                self.tray.update_tooltip(self.paused);
-                if self.paused {
-                    self.drag = None;
-                    self.overlay.hide(false, 0);
-                }
-            }
-            CMD_TOGGLE_STARTUP => {
-                if let Err(err) = set_startup_enabled(!startup) {
-                    tracing::error!(?err, "Failed toggling Start with Windows");
-                }
-            }
+            CMD_TOGGLE_PAUSE => self.toggle_pause(),
+            CMD_TOGGLE_STARTUP => self.handle_ui_action(UiAction::ToggleStartup),
             CMD_RELOAD_CONFIG => self.reload_config(),
-            CMD_OPEN_CONFIG_DIR => {
-                if let Ok(dir) = config_dir() {
-                    let _ = std::fs::create_dir_all(&dir);
-                    self.open_folder(&dir);
-                }
-            }
+            CMD_OPEN_CONFIG_DIR => self.handle_ui_action(UiAction::OpenConfigFolder),
             CMD_EXIT => unsafe { PostQuitMessage(0) },
             id if id >= CMD_LAYOUT_BASE => {
                 let idx = id - CMD_LAYOUT_BASE;
                 if let Some(layout) = layouts.get(idx) {
                     self.apply_layout_to_monitor(primary.hmonitor, &layout.id);
+                    self.main_window.invalidate();
                 }
             }
             _ => {}
@@ -658,22 +771,13 @@ impl SnapZonesApp {
         }
     }
 
-    fn launch_editor(&self) {
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        // Spawn the editor as an independent short-lived child process so GPU/UI driver DLLs
-        // are 100% reclaimed by Windows as soon as the user closes the editor window.
-        let _ = Command::new(exe).arg("--editor").spawn();
-    }
-
     fn open_folder(&self, path: &Path) {
         let wide = to_wide_null(&path.to_string_lossy());
         unsafe {
             let _ = ShellExecuteW(
                 None,
                 w!("open"),
-                windows::core::PCWSTR(wide.as_ptr()),
+                PCWSTR(wide.as_ptr()),
                 None,
                 None,
                 SW_SHOWNORMAL,
@@ -688,6 +792,7 @@ impl SnapZonesApp {
                 self.accent_rgb = resolve_accent_rgb(&new_cfg.theme);
                 self.cfg = new_cfg;
                 self.monitors = enumerate_monitors();
+                self.main_window.invalidate();
                 tracing::info!("Configuration reloaded");
             }
             Err(err) => {

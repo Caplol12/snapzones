@@ -192,7 +192,7 @@ impl D2DRenderer {
         &self.render_target
     }
 
-    pub fn _factory(&self) -> &ID2D1Factory {
+    pub fn factory(&self) -> &ID2D1Factory {
         &self.d2d_factory
     }
 
@@ -258,15 +258,15 @@ impl D2DRenderer {
             let (idle_fill, active_fill, idle_border, active_border, text_color) =
                 match style.preset {
                     ThemePreset::MinimalBlueprint => (
-                        D2D1_COLOR_F { r: 0.04, g: 0.14, b: 0.28, a: style.zone_opacity * 0.9 },
-                        D2D1_COLOR_F { r: ar, g: ag, b: ab, a: style.highlight_opacity },
+                        D2D1_COLOR_F { r: 0.04, g: 0.14, b: 0.28, a: (style.zone_opacity * 0.9).clamp(0.0, 1.0) },
+                        D2D1_COLOR_F { r: ar, g: ag, b: ab, a: style.highlight_opacity.clamp(0.0, 1.0) },
                         D2D1_COLOR_F { r: 0.55, g: 0.82, b: 1.0, a: 0.72 },
                         D2D1_COLOR_F { r: 0.88, g: 0.96, b: 1.0, a: 0.98 },
                         D2D1_COLOR_F { r: 0.90, g: 0.97, b: 1.0, a: 0.92 },
                     ),
                     ThemePreset::Dark | ThemePreset::Custom => (
-                        D2D1_COLOR_F { r: 0.08, g: 0.09, b: 0.12, a: style.zone_opacity + 0.18 },
-                        D2D1_COLOR_F { r: ar, g: ag, b: ab, a: style.highlight_opacity },
+                        D2D1_COLOR_F { r: 0.08, g: 0.09, b: 0.12, a: (style.zone_opacity + 0.18).clamp(0.0, 1.0) },
+                        D2D1_COLOR_F { r: ar, g: ag, b: ab, a: style.highlight_opacity.clamp(0.0, 1.0) },
                         D2D1_COLOR_F { r: 0.85, g: 0.88, b: 0.95, a: 0.36 },
                         D2D1_COLOR_F { r: ar.min(1.0), g: ag.min(1.0), b: ab.min(1.0), a: 0.98 },
                         D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.88 },
@@ -377,8 +377,24 @@ impl D2DRenderer {
                 }
             }
 
-            let _ = self.render_target.EndDraw(None, None);
+            self.render_target.EndDraw(None, None)
         }
+    }
+
+    /// Recreates the shared DC render target after `D2DERR_RECREATE_TARGET` (e.g. GPU reset / RDP).
+    pub fn recreate_dc_rt(&mut self) -> Result<(), windows::core::Error> {
+        let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            usage: D2D1_RENDER_TARGET_USAGE_NONE,
+            minLevel: Default::default(),
+        };
+        self.render_target = unsafe { self.d2d_factory.CreateDCRenderTarget(&rt_props)? };
         Ok(())
     }
 }

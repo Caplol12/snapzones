@@ -49,7 +49,7 @@ pub fn set_startup_enabled(enable: bool) -> Result<(), String> {
 
     let result = if enable {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let cmd = format!("\"{}\"", exe.display());
+        let cmd = format!("\"{}\" --background", exe.display());
         let wide = to_wide_null(&cmd);
         let bytes = unsafe {
             std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * size_of::<u16>())

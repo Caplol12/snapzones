@@ -16,7 +16,7 @@ use crate::win32::guards::OwnedHandle;
 use crate::win32::{RELOAD_CONFIG_EVENT_NAME, WM_APP_RELOAD_CONFIG, to_wide_null};
 
 /// Zero-dependency event-driven watcher listening for both:
-/// 1. Direct IPC reload event (`Local\SnapZones_ReloadConfig_v1`) signaled by `--editor`.
+/// 1. Direct IPC reload event (`Local\SnapZones_ReloadConfig_v1`).
 /// 2. Any filesystem modification inside `%APPDATA%\SnapZones` (`FindFirstChangeNotificationW`).
 ///
 /// Wakes instantly on shutdown without polling.

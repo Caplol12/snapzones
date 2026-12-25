@@ -11,7 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use crate::layout::LayoutDefinition;
-use crate::win32::guards::{IconGuard, MenuGuard};
+use crate::win32::guards::MenuGuard;
 use crate::win32::{WM_APP_TRAY_ICON, to_wide_null};
 
 const TRAY_UID: u32 = 1;
@@ -29,19 +29,21 @@ pub const CMD_LAYOUT_BASE: usize = 2000;
 /// Automatically handles Explorer restarts via the registered `TaskbarCreated` message.
 pub struct SystemTray {
     hwnd: HWND,
-    icon: IconGuard,
+    icon: HICON,
+    icon_owned: bool,
     taskbar_created_msg: u32,
     added: bool,
 }
 
 impl SystemTray {
     pub fn create(hwnd: HWND) -> Self {
-        let icon = load_app_icon();
+        let (icon, icon_owned) = load_app_icon();
         // SAFETY: `RegisterWindowMessageW` accepts a static null-terminated literal.
         let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         let mut tray = Self {
             hwnd,
             icon,
+            icon_owned,
             taskbar_created_msg,
             added: false,
         };
@@ -54,7 +56,7 @@ impl SystemTray {
     }
 
     pub fn add_icon(&mut self) {
-        let nid = self.build_nid("SnapZones — Shift+Drag to Snap");
+        let nid = self.build_nid("SnapZones — Click to Open");
         // SAFETY: `nid.cbSize` is initialized and `self.hwnd` / `self.icon` remain valid.
         let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) }.as_bool();
         self.added = ok;
@@ -62,9 +64,9 @@ impl SystemTray {
 
     pub fn update_tooltip(&mut self, paused: bool) {
         let tip = if paused {
-            "SnapZones (Paused)"
+            "SnapZones (Paused) — Click to Open"
         } else {
-            "SnapZones — Shift+Drag to Snap"
+            "SnapZones — Click to Open"
         };
         let nid = self.build_nid(tip);
         if self.added {
@@ -84,7 +86,7 @@ impl SystemTray {
             uID: TRAY_UID,
             uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
             uCallbackMessage: WM_APP_TRAY_ICON,
-            hIcon: self.icon.0,
+            hIcon: self.icon,
             ..Default::default()
         };
         let wide: Vec<u16> = tooltip.encode_utf16().collect();
@@ -110,18 +112,22 @@ impl SystemTray {
         let Ok(sub_raw) = (unsafe { CreatePopupMenu() }) else {
             return 0;
         };
+        let sub_menu = MenuGuard(sub_raw);
 
         unsafe {
-            append_item(menu.0, CMD_OPEN_EDITOR, "Open Layout Editor…\tWin+Shift+~", false, false);
+            append_item(menu.0, CMD_OPEN_EDITOR, "Open SnapZones\tWin+Shift+~", false, false);
             append_item(menu.0, CMD_QUICK_SWITCHER, "Quick Layout Switcher…\tWin+Alt+Z", false, false);
             let _ = AppendMenuW(menu.0, MF_SEPARATOR, 0, None);
 
             for (idx, layout) in layouts.iter().enumerate() {
                 let checked = layout.id == active_layout_id;
-                append_item(sub_raw, CMD_LAYOUT_BASE + idx, &layout.name, checked, false);
+                append_item(sub_menu.0, CMD_LAYOUT_BASE + idx, &layout.name, checked, false);
             }
             let sub_label = to_wide_null("Active Layout (Primary Monitor)");
-            let _ = AppendMenuW(menu.0, MF_POPUP, sub_raw.0 as usize, PCWSTR(sub_label.as_ptr()));
+            if AppendMenuW(menu.0, MF_POPUP, sub_menu.0.0 as usize, PCWSTR(sub_label.as_ptr())).is_ok() {
+                // Ownership of `sub_menu` transferred to `menu`.
+                let _ = std::mem::ManuallyDrop::new(sub_menu);
+            }
 
             let _ = AppendMenuW(menu.0, MF_SEPARATOR, 0, None);
             append_item(
@@ -156,6 +162,13 @@ impl SystemTray {
                 self.hwnd,
                 None,
             );
+            // KB135788: force task-switch menu dismissal after TrackPopupMenu returns.
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(self.hwnd),
+                windows::Win32::UI::WindowsAndMessaging::WM_NULL,
+                windows::Win32::Foundation::WPARAM(0),
+                windows::Win32::Foundation::LPARAM(0),
+            );
             cmd.0 as usize
         }
     }
@@ -175,6 +188,14 @@ impl Drop for SystemTray {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             }
             self.added = false;
+        }
+        if self.icon_owned && !self.icon.is_invalid() {
+            // SAFETY: Only icons loaded from our own executable resource are destroyed.
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(self.icon);
+            }
+            self.icon = HICON::default();
+            self.icon_owned = false;
         }
     }
 }
@@ -199,8 +220,8 @@ unsafe fn append_item(
     }
 }
 
-fn load_app_icon() -> IconGuard {
-    // Load embedded resource icon #1 (`MAKEINTRESOURCEW(1)`) if present; fall back to system default.
+fn load_app_icon() -> (HICON, bool) {
+    // Load embedded resource icon #1 (`MAKEINTRESOURCEW(1)`) if present; fall back to shared system icon.
     unsafe {
         if let Ok(hinst) = GetModuleHandleW(None)
             && let Ok(hicon) = LoadIconW(
@@ -209,9 +230,9 @@ fn load_app_icon() -> IconGuard {
             )
             && !hicon.is_invalid()
         {
-            return IconGuard(hicon);
+            return (hicon, true);
         }
         let fallback: HICON = LoadIconW(None, IDI_APPLICATION).unwrap_or_default();
-        IconGuard(fallback)
+        (fallback, false)
     }
 }

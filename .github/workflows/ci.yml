@@ -23,7 +23,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Run unit tests
-        run: cargo test --no-default-features --tests
+        run: cargo test --tests
 
       - name: Run Clippy
         run: cargo clippy --all-targets -- -D warnings
@@ -40,19 +40,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build release binary (with editor)
+      - name: Build release binary
         run: |
           cargo build --release --target x86_64-pc-windows-msvc
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/snapzones.exe dist/snapzones.exe
 
-      - name: Build daemon-only binary
-        run: |
-          cargo build --release --no-default-features --target x86_64-pc-windows-msvc
-          Copy-Item target/x86_64-pc-windows-msvc/release/snapzones.exe dist/snapzones-daemon-only.exe
-
-      - name: Upload Windows executable artifacts
+      - name: Upload Windows executable artifact
         uses: actions/upload-artifact@v4
         with:
           name: snapzones-windows-x64
-          path: dist/*.exe
+          path: dist/snapzones.exe
