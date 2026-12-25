@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-lint:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --no-default-features --tests
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+  build-release:
+    runs-on: windows-latest
+    needs: test-and-lint
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary (with editor)
+        run: |
+          cargo build --release --target x86_64-pc-windows-msvc
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/snapzones.exe dist/snapzones.exe
+
+      - name: Build daemon-only binary
+        run: |
+          cargo build --release --no-default-features --target x86_64-pc-windows-msvc
+          Copy-Item target/x86_64-pc-windows-msvc/release/snapzones.exe dist/snapzones-daemon-only.exe
+
+      - name: Upload Windows executable artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapzones-windows-x64
+          path: dist/*.exe
