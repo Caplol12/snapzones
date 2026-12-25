@@ -2,6 +2,10 @@
 
 Ultra-lightweight, native, open-source Windows window-snapping utility written in Rust and inspired by Microsoft PowerToys FancyZones — designed for zero lag and a minimal idle memory footprint (~5–10 MB RAM).
 
+## Download
+
+- **[`bin/snapzones.exe`](bin/snapzones.exe)** (5.1 MB, single standalone Windows x64 GUI executable with embedded icon and `PerMonitorV2` manifest — cross-compiled with `x86_64-pc-windows-gnu`, not yet runtime-tested on a live Windows desktop).
+
 ## Key Features
 
 - **Drag-to-Snap Overlay:** Hold `Shift` (configurable) while dragging any eligible window to show crisp anti-aliased Direct2D (`ID2D1DCRenderTarget` + DirectWrite + `UpdateLayeredWindow`) zones with smooth `SmoothStep` fade-in/fade-out transitions.
