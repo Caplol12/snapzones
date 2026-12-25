@@ -1,0 +1,52 @@
+image: Visual Studio 2022
+
+branches:
+  only:
+    - main
+    - /^v\d+\.\d+\.\d+$/
+
+environment:
+  CARGO_HOME: C:\cargo
+  RUSTUP_HOME: C:\rustup
+  RUST_TARGET: x86_64-pc-windows-msvc
+
+install:
+  - ps: |
+      $ErrorActionPreference = "Stop"
+      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+      New-Item -ItemType Directory -Force -Path $env:CARGO_HOME, $env:RUSTUP_HOME | Out-Null
+      $rustupExe = Join-Path $env:TEMP "rustup-init.exe"
+      Invoke-WebRequest -Uri "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe" -OutFile $rustupExe -UseBasicParsing
+      & $rustupExe -y --no-modify-path --default-host $env:RUST_TARGET --default-toolchain stable --profile minimal --component clippy
+      if ($LASTEXITCODE -ne 0) { throw "rustup-init failed with exit code $LASTEXITCODE" }
+      Remove-Item $rustupExe -Force
+      $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
+      rustc -vV
+      cargo --version
+
+build_script:
+  - cmd: |
+      call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
+      if errorlevel 1 exit /b 1
+      set "PATH=%CARGO_HOME%\bin;%PATH%"
+      cargo test --tests
+      if errorlevel 1 exit /b 1
+      cargo clippy --all-targets -- -D warnings
+      if errorlevel 1 exit /b 1
+      cargo build --release --target %RUST_TARGET%
+      if errorlevel 1 exit /b 1
+  - ps: |
+      $ErrorActionPreference = "Stop"
+      New-Item -ItemType Directory -Force -Path dist | Out-Null
+      Copy-Item "target\$env:RUST_TARGET\release\snapzones.exe" "dist\snapzones.exe" -Force
+      $hash = (Get-FileHash -Algorithm SHA256 "dist\snapzones.exe").Hash.ToLower()
+      "$hash  snapzones.exe" | Set-Content -Encoding ASCII "dist\SHA256SUMS.txt"
+      Get-Content "dist\SHA256SUMS.txt"
+
+test: off
+
+artifacts:
+  - path: dist\snapzones.exe
+    name: snapzones-windows-x64-msvc
+  - path: dist\SHA256SUMS.txt
+    name: SHA256SUMS
