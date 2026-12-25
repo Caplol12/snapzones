@@ -1470,13 +1470,22 @@ impl MainWindow {
             rt.FillRoundedRectangle(&hk_card.rr(8.0 * s), b_surface);
             rt.DrawRoundedRectangle(&hk_card.rr(8.0 * s), b_border, 1.0 * s, None);
             draw_text(rt, "Hotkeys", fmt_h2, RectF::new(hk_card.l + 14.0 * s, hk_card.t + 10.0 * s, hk_card.r - 14.0 * s, hk_card.t + 34.0 * s), b_text);
+            let mod_name = format!("{:?}", cfg.behavior.snap_modifier);
             let lines = [
-                "Shift + Drag               Show zones & snap",
-                "Ctrl + Shift + Drag        Span multiple zones",
-                "Win + Shift + ~            Open / focus SnapZones",
-                "Win + Alt + Z              Quick Layout Switcher",
-                "Win + Alt + Left / Right   Cycle zone (next / prev)",
-                "Win + Alt + 1..9 / R       Jump to zone / Restore",
+                format!("{mod_name} + Drag  —  Show zones & snap"),
+                "Ctrl + Drag modifier  —  Span multiple zones".to_string(),
+                format!("{}  —  Open / focus SnapZones", cfg.hotkeys.open_editor.display()),
+                format!("{}  —  Quick Layout Switcher", cfg.hotkeys.quick_switcher.display()),
+                format!(
+                    "{} / {}  —  Prev / Next zone",
+                    cfg.hotkeys.prev_zone.display(),
+                    cfg.hotkeys.next_zone.display()
+                ),
+                format!(
+                    "{}  —  Restore  |  Num 1..9: {}",
+                    cfg.hotkeys.restore_size.display(),
+                    if cfg.hotkeys.enable_number_hotkeys { "ON" } else { "OFF" }
+                ),
             ];
             for (i, line) in lines.iter().enumerate() {
                 let ly = hk_card.t + 38.0 * s + i as f32 * 18.0 * s;

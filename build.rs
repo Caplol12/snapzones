@@ -11,9 +11,14 @@ fn main() {
         res.set_icon("assets/icon.ico");
     }
     res.set_manifest_file("assets/snapzones.manifest");
+    res.set("CompanyName", "SnapZones Open Source");
     res.set("ProductName", "SnapZones");
-    res.set("FileDescription", "Ultra-lightweight Windows window-snapping utility");
-    res.set("LegalCopyright", "Open Source (MIT / Apache-2.0)");
+    res.set("FileDescription", "SnapZones Window Snapping Utility");
+    res.set("OriginalFilename", "snapzones.exe");
+    res.set("InternalName", "snapzones");
+    res.set("LegalCopyright", "MIT OR Apache-2.0");
+    res.set("FileVersion", "0.2.1.0");
+    res.set("ProductVersion", "0.2.1.0");
 
     // On Linux hosts cross-compiling to x86_64-pc-windows-gnu, point winresource at mingw windres.
     if cfg!(not(windows)) && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {

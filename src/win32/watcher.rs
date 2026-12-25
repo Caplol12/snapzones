@@ -46,6 +46,8 @@ impl ConfigWatcher {
         }
         .ok();
 
+        let config_file = dir.join("config.toml");
+        let mut last_stamp = file_stamp(&config_file);
         let hwnd_raw = target_hwnd.0 as isize;
         let stop_dup = stop_event.0.0 as isize;
         let reload_dup = reload_event.0.0 as isize;
@@ -74,7 +76,8 @@ impl ConfigWatcher {
                         break;
                     }
                     if waited.0 == WAIT_OBJECT_0.0 + 1 {
-                        // Named IPC reload event from `--editor`.
+                        // Named IPC reload event.
+                        last_stamp = file_stamp(&config_file);
                         unsafe {
                             let _ = PostMessageW(
                                 Some(HWND(hwnd_raw as *mut _)),
@@ -84,16 +87,23 @@ impl ConfigWatcher {
                             );
                         }
                     } else if waited.0 == WAIT_OBJECT_0.0 + 2 {
-                        // Debounce rapid temp-file + rename sequences slightly.
+                        // Debounce atomic temp-file + rename writes, and ignore unrelated files
+                        // such as `snapzones.log` residing in the same directory.
                         thread::sleep(std::time::Duration::from_millis(80));
-                        unsafe {
-                            let _ = PostMessageW(
-                                Some(HWND(hwnd_raw as *mut _)),
-                                WM_APP_RELOAD_CONFIG,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
-                            if let Some(ch) = change_handle {
+                        let next_stamp = file_stamp(&config_file);
+                        if next_stamp.is_some() && next_stamp != last_stamp {
+                            last_stamp = next_stamp;
+                            unsafe {
+                                let _ = PostMessageW(
+                                    Some(HWND(hwnd_raw as *mut _)),
+                                    WM_APP_RELOAD_CONFIG,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                            }
+                        }
+                        if let Some(ch) = change_handle {
+                            unsafe {
                                 let _ = FindNextChangeNotification(ch);
                             }
                         }
@@ -143,4 +153,10 @@ impl Drop for ConfigWatcher {
             let _ = join.join();
         }
     }
+}
+
+fn file_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    Some((modified, meta.len()))
 }

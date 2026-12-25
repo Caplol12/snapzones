@@ -4,14 +4,14 @@ Ultra-lightweight, native, open-source Windows window-snapping utility written i
 
 ## Download
 
-- **[`bin/snapzones.exe`](bin/snapzones.exe)** (1.25 MB / `1,309,184` bytes, v0.2.0 — single standalone Windows x64 GUI executable with embedded icon and `PerMonitorV2` manifest, pure built-in Windows DLLs, no OpenGL/VCRUNTIME needed).
-  - SHA-256: `3c1ce9842f82dc1ad7a70059d523de6d4591ce18919a3f62a040993c43234840`
-  - Note: cross-compiled with `x86_64-pc-windows-gnu` and verified via unit tests, Clippy (`-D warnings`), and PE header/import/resource audit; not yet runtime-tested on a live Windows desktop.
+- **[`bin/snapzones.exe`](bin/snapzones.exe)** (4.09 MB / `4,292,678` bytes, v0.2.1 — single standalone Windows x64 GUI executable with embedded icon, complete `RT_VERSION` metadata, and `PerMonitorV2` manifest; pure built-in Windows DLLs, unstripped standard release build).
+  - SHA-256: `c177cae32ce07a0406a9dcc29d737b2cea953a1b98eaf157d877b5635d016f69`
+  - Note: cross-compiled with `x86_64-pc-windows-gnu` and verified via unit tests, Clippy (`-D warnings`), and PE audit. Unsigned `mingw-w64` binaries downloaded from the web can still trigger false positives (e.g. `Trojan:Win32/Wacatac.B!ml`) in Windows Defender — building locally on Windows with MSVC (`x86_64-pc-windows-msvc`) is the recommended way to avoid ML false positives.
 
 ## Key Features
 
 - **Native Graphical Window on Launch:** Opens directly into a dark-mode native Win32 + Direct2D main window (`Layouts`, interactive `Grid`/`Canvas` designer, `Settings`, `Active`/`Paused` pill, `Hide to Tray`, and `Exit`). Closing (`×`) hides it to the system tray; pass `--background` (or `--tray`) to start silently in the tray (used automatically by **Start with Windows**).
-- **Zero OpenGL / Third-Party UI Dependencies:** Replaced `eframe`/`glow` with native Win32 + `ID2D1HwndRenderTarget` + DirectWrite, cutting binary size from 5.1 MB to 1.25 MB and eliminating `OPENGL32.dll` driver startup failures on VMs, RDP, and older GPUs.
+- **Zero OpenGL / Third-Party UI Dependencies:** Uses native Win32 + `ID2D1HwndRenderTarget` + DirectWrite (`d2d1.dll`, `dwrite.dll`) — no `OPENGL32.dll` driver startup failures on integrated GPUs, VMs, or RDP.
 - **Drag-to-Snap Overlay:** Hold `Shift` (configurable) while dragging any eligible window to show crisp anti-aliased Direct2D (`ID2D1DCRenderTarget` + DirectWrite + `UpdateLayeredWindow`) zones with smooth `SmoothStep` fade-in/fade-out transitions and automatic `D2DERR_RECREATE_TARGET` recovery.
 - **DWM-Accurate Snapping:** Queries `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` and compensates all 4 invisible Windows 10/11 drop-shadow margins, while respecting non-resizable windows and maximized state.
 - **Multi-Zone Spanning:** Hold `Ctrl` alongside your snap modifier, toggle with middle mouse click during drag, or enable automatic boundary-crossing spanning.
@@ -20,7 +20,7 @@ Ultra-lightweight, native, open-source Windows window-snapping utility written i
 - **Quick Layout Switcher (`Win + Alt + Z`):** Native Direct2D popup with miniature previews of all templates and custom layouts (`1–9`, arrows + `Enter`, click, `Esc`, or focus-loss dismiss).
 - **Keyboard Navigation:** `Win + Alt + Left/Right` to cycle zones (optionally across monitors), `Win + Alt + 1..9` to jump directly to a zone, and `Win + Shift + ~` to open/focus SnapZones.
 - **Multi-Monitor & Per-Monitor DPI Awareness v2:** Independent active layout per monitor keyed by stable Win32 device interface ID (no WMI overhead).
-- **Smart Exclusions, Tray & Diagnostics:** Wildcard exe/class ignore lists, fullscreen game/media detection, hidden top-level coordinator window (receives `TaskbarCreated`, `WM_DISPLAYCHANGE`, and `WM_SETTINGCHANGE`), left-click tray open, KB135788 menu dismissal, `MessageBoxW` error/panic reporting, file logging to `%APPDATA%\SnapZones\snapzones.log`, STA COM initialization, and Start with Windows (`HKCU\...\Run` with `--background`).
+- **Smart Exclusions, Tray & Diagnostics:** Wildcard exe/class ignore lists, fullscreen game/media detection, hidden top-level coordinator window (receives `TaskbarCreated`, `WM_DISPLAYCHANGE`, and `WM_SETTINGCHANGE`), left-click tray open, KB135788 menu dismissal, `MessageBoxW` error/panic reporting, filtered `config.toml` live reload (ignores `snapzones.log` writes), file logging to `%APPDATA%\SnapZones\snapzones.log`, STA COM initialization, and Start with Windows (`HKCU\...\Run` with `--background`).
 
 ## Configuration
 
@@ -32,7 +32,7 @@ Stored in `%APPDATA%\SnapZones\config.toml` and auto-created on first run. Any e
 cargo build --release --target x86_64-pc-windows-msvc
 ```
 
-The release profile compiles with `windows_subsystem = "windows"` (no console flash), `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, and `strip = true` (unwinding kept enabled so unexpected panics display a `MessageBoxW` dialog and log cleanly).
+The release profile compiles with `windows_subsystem = "windows"` (no console flash), `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, and `strip = false` (keeping symbols and unwinding enabled so unexpected panics display a `MessageBoxW` dialog and log cleanly).
 
 ## Cross-Compiling from Linux (GNU)
 

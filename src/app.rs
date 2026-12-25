@@ -277,7 +277,6 @@ impl SnapZonesApp {
                     tracing::error!(?err, "Failed saving config.toml");
                     self.main_window.set_toast(format!("Save error: {err}"));
                 } else {
-                    self.hotkeys.register_all(&self.cfg.hotkeys);
                     self.accent_rgb = resolve_accent_rgb(&self.cfg.theme);
                     self.main_window.invalidate();
                 }
@@ -788,7 +787,12 @@ impl SnapZonesApp {
     fn reload_config(&mut self) {
         match load_or_create_config() {
             Ok(new_cfg) => {
-                self.hotkeys.register_all(&new_cfg.hotkeys);
+                if new_cfg == self.cfg {
+                    return;
+                }
+                if new_cfg.hotkeys != self.cfg.hotkeys {
+                    self.hotkeys.register_all(&new_cfg.hotkeys);
+                }
                 self.accent_rgb = resolve_accent_rgb(&new_cfg.theme);
                 self.cfg = new_cfg;
                 self.monitors = enumerate_monitors();
