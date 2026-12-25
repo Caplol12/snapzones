@@ -16,8 +16,8 @@ use windows::core::{PCWSTR, w};
 use crate::config::storage::{all_layouts, config_dir, load_or_create_config, save_config};
 use crate::config::{Config, resolve_layout_for_monitor, set_layout_for_monitor};
 use crate::layout::{
-    PixelRect, combine_zone_range, combined_rect, next_zone_index, prev_zone_index, project_zones,
-    zones_from_point,
+    PixelRect, combine_zone_range, combined_rect, next_zone_index, pick_single_zone,
+    prev_zone_index, project_zones, zones_from_point,
 };
 use crate::overlay::renderer::D2DRenderer;
 use crate::overlay::{OverlayFrame, OverlayVisualStyle, OverlayWindow, QuickSwitcher};
@@ -40,7 +40,8 @@ use crate::win32::theme::resolve_accent_rgb;
 use crate::win32::watcher::ConfigWatcher;
 use crate::win32::window::{
     RestoreTracker, WindowEligibility, classify_window, get_cursor_pos, get_foreground_window,
-    get_window_rect, is_ctrl_down, is_snap_modifier_down, snap_window_to_rect, window_pid,
+    get_window_rect, is_ctrl_down, is_snap_modifier_down, snap_window_to_rect,
+    snap_window_to_rect_in_work_area, window_pid,
 };
 use crate::win32::{
     MSG_WINDOW_CLASS, WM_APP_LOCATIONCHANGE, WM_APP_MAIN_CLOSE, WM_APP_MAIN_SIZE,
@@ -390,7 +391,9 @@ impl SnapZonesApp {
         let eligibility =
             classify_window(hwnd, self.own_pid, &self.cfg.exclusions, &self.monitors);
         if eligibility != WindowEligibility::Processable {
-            tracing::debug!(?eligibility, "Skipping non-snap-eligible window");
+            if eligibility != WindowEligibility::InvalidOrOwnProcess {
+                tracing::info!(?eligibility, "Skipping non-snap-eligible window");
+            }
             return;
         }
 
@@ -536,7 +539,11 @@ impl SnapZonesApp {
             }
         } else {
             drag.anchor_zones.clear();
-            current
+            if current.len() > 1 {
+                pick_single_zone(&drag.zones, &current, cursor.0, cursor.1)
+            } else {
+                current
+            }
         };
 
         if drag.overlay_shown && new_highlight == drag.highlighted {
@@ -580,11 +587,16 @@ impl SnapZonesApp {
             && let Some(target_rect) = combined_rect(&drag.zones, &drag.highlighted)
         {
             let dpi_scale = self.dpi_scale_for(drag.current_monitor);
+            let work_area = self
+                .monitors
+                .iter()
+                .find(|m| m.hmonitor == drag.current_monitor)
+                .map(|m| m.work_rect);
             let primary_zone = drag.highlighted.first().copied();
             self.restore
                 .record_before_snap(hwnd, drag.current_monitor, dpi_scale, primary_zone);
-            let snapped = snap_window_to_rect(hwnd, target_rect);
-            tracing::debug!(snapped, zones = ?drag.highlighted, "Finished drag-to-snap");
+            let snapped = snap_window_to_rect_in_work_area(hwnd, target_rect, work_area);
+            tracing::info!(snapped, zones = ?drag.highlighted, "Finished drag-to-snap");
         }
 
         self.overlay

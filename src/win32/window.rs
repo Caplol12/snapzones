@@ -269,10 +269,11 @@ pub fn adjust_rect_for_dwm_borders(hwnd: HWND, target: PixelRect) -> PixelRect {
     };
 
     if dwm_res.is_ok() {
-        let left_margin = frame_rect.left - window_rect.left;
-        let top_margin = frame_rect.top - window_rect.top;
-        let right_margin = frame_rect.right - window_rect.right;
-        let bottom_margin = frame_rect.bottom - window_rect.bottom;
+        // Guard against transient bogus margins on apps still animating out of maximize/restore.
+        let left_margin = (frame_rect.left - window_rect.left).clamp(-32, 32);
+        let top_margin = (frame_rect.top - window_rect.top).clamp(-32, 32);
+        let right_margin = (frame_rect.right - window_rect.right).clamp(-32, 32);
+        let bottom_margin = (frame_rect.bottom - window_rect.bottom).clamp(-32, 32);
 
         adjusted.left -= left_margin;
         adjusted.top -= top_margin;
@@ -290,8 +291,36 @@ pub fn adjust_rect_for_dwm_borders(hwnd: HWND, target: PixelRect) -> PixelRect {
     adjusted
 }
 
+/// Queries the window's visible DWM extended frame bounds, falling back to `GetWindowRect`.
+pub fn get_visible_frame_rect(hwnd: HWND) -> Option<PixelRect> {
+    let mut frame = RECT::default();
+    let res = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut frame as *mut RECT).cast(),
+            size_of::<RECT>() as u32,
+        )
+    };
+    if res.is_ok() {
+        Some(PixelRect::new(frame.left, frame.top, frame.right, frame.bottom))
+    } else {
+        get_window_rect(hwnd)
+    }
+}
+
 /// Moves and sizes `hwnd` so its visible DWM frame aligns pixel-perfectly to `target`.
+/// If the app enforces a minimum size larger than `target`, shifts the window back inside
+/// `work_area` so it never overflows behind the taskbar or off-screen.
 pub fn snap_window_to_rect(hwnd: HWND, target: PixelRect) -> bool {
+    snap_window_to_rect_in_work_area(hwnd, target, None)
+}
+
+pub fn snap_window_to_rect_in_work_area(
+    hwnd: HWND,
+    target: PixelRect,
+    work_area: Option<PixelRect>,
+) -> bool {
     if hwnd.0.is_null() || target.is_empty() {
         return false;
     }
@@ -311,8 +340,10 @@ pub fn snap_window_to_rect(hwnd: HWND, target: PixelRect) -> bool {
     }
 
     let final_rect = adjust_rect_for_dwm_borders(hwnd, target);
+    let left_margin = target.left - final_rect.left;
+    let top_margin = target.top - final_rect.top;
     // SAFETY: `SetWindowPos` operates on a live HWND with no pointer parameters.
-    unsafe {
+    let ok = unsafe {
         SetWindowPos(
             hwnd,
             None,
@@ -323,7 +354,63 @@ pub fn snap_window_to_rect(hwnd: HWND, target: PixelRect) -> bool {
             SWP_NOZORDER | SWP_NOACTIVATE,
         )
         .is_ok()
+    };
+
+    let actual = get_visible_frame_rect(hwnd);
+    let mut clamped_by_min_size = false;
+    if ok
+        && let Some(vis) = actual
+    {
+        clamped_by_min_size = (vis.width() - target.width()).abs() > 4
+            || (vis.height() - target.height()).abs() > 4;
+
+        if let Some(work) = work_area
+            && clamped_by_min_size
+        {
+            let mut shift_x = 0;
+            let mut shift_y = 0;
+            if vis.right > work.right {
+                shift_x = work.right - vis.right;
+            }
+            if vis.left + shift_x < work.left {
+                shift_x = work.left - vis.left;
+            }
+            if vis.bottom > work.bottom {
+                shift_y = work.bottom - vis.bottom;
+            }
+            if vis.top + shift_y < work.top {
+                shift_y = work.top - vis.top;
+            }
+            if shift_x != 0 || shift_y != 0 {
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        final_rect.left + shift_x,
+                        final_rect.top + shift_y,
+                        0,
+                        0,
+                        SWP_NOZORDER | SWP_NOACTIVATE | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE,
+                    );
+                }
+            }
+        }
     }
+
+    let class = get_window_class(hwnd);
+    let exe = get_window_exe_name(window_pid(hwnd)).unwrap_or_default();
+    tracing::info!(
+        ok,
+        %exe,
+        %class,
+        ?target,
+        ?actual,
+        left_margin,
+        top_margin,
+        clamped_by_min_size,
+        "Snapped window"
+    );
+    ok
 }
 
 /// DPI-normalized pre-snap size/state stored purely in-memory instead of mutating

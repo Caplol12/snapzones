@@ -202,6 +202,37 @@ pub fn zones_from_point(
     chosen.into_iter().collect()
 }
 
+/// Picks a single zone from `candidates` when multi-zone spanning is not active.
+/// Prefers a zone strictly containing `(x, y)`, falling back to the closest center
+/// (breaking ties by smallest area). Prevents accidental merging when the cursor
+/// is near a shared border inside `sensitivity_radius`.
+pub fn pick_single_zone(zones: &[PixelRect], candidates: &[usize], x: i32, y: i32) -> Vec<usize> {
+    if candidates.len() <= 1 {
+        return candidates.to_vec();
+    }
+    let strict: Vec<usize> = candidates
+        .iter()
+        .copied()
+        .filter(|&i| zones.get(i).is_some_and(|r| r.contains(x, y)))
+        .collect();
+    let pool = if strict.is_empty() {
+        candidates
+    } else {
+        &strict
+    };
+    pool.iter()
+        .copied()
+        .filter_map(|i| zones.get(i).map(|r| (i, *r)))
+        .min_by_key(|&(_, r)| {
+            let (cx, cy) = r.center();
+            let dx = i64::from(cx - x);
+            let dy = i64::from(cy - y);
+            (dx * dx + dy * dy, r.area())
+        })
+        .map(|(i, _)| vec![i])
+        .unwrap_or_default()
+}
+
 /// Computes the rectangular span covering `initial` and `final_zones` plus any zone completely
 /// enclosed inside their bounding box (mirrored from `Layout::GetCombinedZoneRange`).
 pub fn combine_zone_range(zones: &[PixelRect], initial: &[usize], current: &[usize]) -> Vec<usize> {

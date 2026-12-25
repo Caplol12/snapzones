@@ -17,8 +17,8 @@ fn main() {
     res.set("OriginalFilename", "snapzones.exe");
     res.set("InternalName", "snapzones");
     res.set("LegalCopyright", "MIT OR Apache-2.0");
-    res.set("FileVersion", "0.2.1.0");
-    res.set("ProductVersion", "0.2.1.0");
+    res.set("FileVersion", "0.2.2.0");
+    res.set("ProductVersion", "0.2.2.0");
 
     // On Linux hosts cross-compiling to x86_64-pc-windows-gnu, point winresource at mingw windres.
     if cfg!(not(windows)) && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {

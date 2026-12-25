@@ -1054,7 +1054,7 @@ impl MainWindow {
             // --- Footer ---
             rt.FillRectangle(&RectF::new(pad, footer_top, w - pad, footer_top + 1.0 * s).to_d2d(), &b_border);
             let hint = if paused {
-                "Snapping paused — click Active above to resume • Closing (×) hides to system tray"
+                "Snapping paused — click Paused above to resume • Closing (×) hides to system tray"
             } else {
                 "Hold Shift while dragging a window to snap • Closing (×) hides to system tray"
             };

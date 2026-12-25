@@ -1,8 +1,8 @@
 use snapzones::layout::{
     GRID_MULTIPLIER, GridLayout, LAYOUT_COLUMNS, LAYOUT_FOCUS, LAYOUT_GRID, LAYOUT_NONE,
     LAYOUT_PRIORITY_GRID, LAYOUT_ROWS, OverlappingAlgorithm, PixelRect, builtin_templates,
-    combine_zone_range, combined_rect, find_builtin_template, next_zone_index, prev_zone_index,
-    project_zones, zones_from_point,
+    combine_zone_range, combined_rect, find_builtin_template, next_zone_index, pick_single_zone,
+    prev_zone_index, project_zones, zones_from_point,
 };
 
 #[test]
@@ -76,6 +76,24 @@ fn hit_testing_strict_margin_and_overlap_tie_break() {
     let fzones = project_zones(&focus, work, 1.0);
     let hit = zones_from_point(&fzones, 960, 540, 10, OverlappingAlgorithm::Positional);
     assert_eq!(hit, vec![2]);
+}
+
+#[test]
+fn border_adjacent_non_spanning_picks_single_zone() {
+    // Reproduces 1366x728 Rows layout with spacing=8px and sensitivity_radius=20px.
+    let work = PixelRect::new(0, 0, 1366, 728);
+    let rows = find_builtin_template(LAYOUT_ROWS, 8).unwrap();
+    let zones = project_zones(&rows, work, 1.0);
+    assert_eq!(zones.len(), 3);
+
+    // Cursor at y=258 is strictly inside row 1 (top=249), yet within 20px of row 0 (bottom=241).
+    let raw = zones_from_point(&zones, 500, 258, 20, OverlappingAlgorithm::Smallest);
+    assert_eq!(raw, vec![0, 1]);
+    assert_eq!(pick_single_zone(&zones, &raw, 500, 258), vec![1]);
+
+    // Cursor inside the 8px gap picks the nearest single zone instead of merging.
+    let gap_raw = zones_from_point(&zones, 500, 246, 20, OverlappingAlgorithm::Smallest);
+    assert_eq!(pick_single_zone(&zones, &gap_raw, 500, 246).len(), 1);
 }
 
 #[test]

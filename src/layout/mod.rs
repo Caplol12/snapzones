@@ -11,6 +11,6 @@ pub use presets::{
     builtin_templates, find_builtin_template,
 };
 pub use resolver::{
-    combine_zone_range, combined_rect, next_zone_index, prev_zone_index, project_zones,
-    zones_from_point,
+    combine_zone_range, combined_rect, next_zone_index, pick_single_zone, prev_zone_index,
+    project_zones, zones_from_point,
 };

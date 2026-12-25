@@ -4,8 +4,8 @@ Ultra-lightweight, native, open-source Windows window-snapping utility written i
 
 ## Download
 
-- **[`bin/snapzones.exe`](bin/snapzones.exe)** (4.09 MB / `4,292,678` bytes, v0.2.1 — single standalone Windows x64 GUI executable with embedded icon, complete `RT_VERSION` metadata, and `PerMonitorV2` manifest; pure built-in Windows DLLs, unstripped standard release build).
-  - SHA-256: `c177cae32ce07a0406a9dcc29d737b2cea953a1b98eaf157d877b5635d016f69`
+- **[`bin/snapzones.exe`](bin/snapzones.exe)** (4.10 MB / `4,299,616` bytes, v0.2.2 — single standalone Windows x64 GUI executable with embedded icon, complete `RT_VERSION` metadata, and `PerMonitorV2` manifest; pure built-in Windows DLLs, unstripped standard release build).
+  - SHA-256: `2e6397f8015a04513c82fb46b3987d17c44cd273bd398302d4acd5e13bdf682a`
   - Note: cross-compiled with `x86_64-pc-windows-gnu` and verified via unit tests, Clippy (`-D warnings`), and PE audit. Unsigned `mingw-w64` binaries downloaded from the web can still trigger false positives (e.g. `Trojan:Win32/Wacatac.B!ml`) in Windows Defender — building locally on Windows with MSVC (`x86_64-pc-windows-msvc`) is the recommended way to avoid ML false positives.
 
 ## Key Features
